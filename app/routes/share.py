@@ -8,9 +8,39 @@ from sqlalchemy import select
 from app.database import get_db
 from app.models import Highlight, BookCover
 from app.services.highlight_card import generate_card, svg_to_png, fetch_cover_data
+from app.services import settings_service
 from app.template import render
 
 router = APIRouter(tags=["share"])
+
+
+def external_base_url(request: Request) -> str:
+    """Public base URL for absolute links (og:image, canonical page URL).
+
+    The container speaks plain HTTP behind a TLS terminator (Cloudflare
+    Tunnel / nginx / Caddy), so ``request.base_url`` reports ``http://``.
+    Those URLs are unusable: the share page's CSP is
+    ``img-src 'self' data: https:``, so an http image is blocked and the
+    page renders as bare text on the dark background, and social scrapers
+    reject an http og:image. Prefer the operator-configured ``base_url``
+    setting, then the reverse-proxy headers, then the request itself.
+    """
+    configured = (settings_service.get("base_url", "") or "").strip().rstrip("/")
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    if configured:
+        # A configured http:// base behind an https terminator would still
+        # produce URLs the share page's CSP refuses to load.
+        if proto == "https" and configured.startswith("http://"):
+            configured = "https://" + configured[len("http://"):]
+        return configured
+
+    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if not host:
+        host = (request.headers.get("host") or "").strip()
+    if host:
+        return f"{proto or request.url.scheme}://{host}".rstrip("/")
+
+    return str(request.base_url).rstrip("/")
 
 
 
@@ -52,7 +82,10 @@ async def share_png(share_token: str, db: AsyncSession = Depends(get_db)):
     )
     png = svg_to_png(svg.encode("utf-8"))
     if png is None:
-        return Response(status_code=500, content="PNG conversion unavailable")
+        # Never leave the share page with a broken image: fall back to the
+        # SVG, which embeds the same cover as a data URI and renders natively.
+        return Response(content=svg, media_type="image/svg+xml",
+                        headers={"Cache-Control": "public, max-age=86400"})
     return Response(content=png, media_type="image/png",
                     headers={"Cache-Control": "public, max-age=86400"})
 
@@ -84,8 +117,11 @@ async def share_page(share_token: str, request: Request, db: AsyncSession = Depe
     if not hl:
         return render(request, "share.html", {"error": "Not found"}, status_code=404)
 
-    base_url = str(request.base_url).rstrip("/")
-    png_url = f"{base_url}/share/{hl.share_token}.png"
+    base_url = external_base_url(request)
+    # Relative path for the in-page image: scheme/host independent, so it can
+    # never be blocked by the CSP or by mixed-content rules.
+    card_src = f"/share/{hl.share_token}.png"
+    png_url = f"{base_url}{card_src}"
     page_url = f"{base_url}/share/{hl.share_token}"
 
     response = render(
@@ -95,6 +131,7 @@ async def share_page(share_token: str, request: Request, db: AsyncSession = Depe
             "highlight": hl,
             "page_url": page_url,
             "png_url": png_url,
+            "card_src": card_src,
             "title": f"\u201c{hl.text[:80]}{'...' if len(hl.text) > 80 else ''}\u201d",
             "description": f"From {hl.book_title or 'Unknown Book'}{' by ' + hl.book_author if hl.book_author else ''}",
         },

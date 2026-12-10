@@ -325,9 +325,17 @@ def generate_card(
 # ── PNG export ───────────────────────────────────────────────────────────
 
 def svg_to_png(svg_bytes: bytes) -> Optional[bytes]:
-    """Convert SVG bytes to PNG bytes using cairosvg."""
+    """Convert SVG bytes to PNG bytes using cairosvg.
+
+    Returns None when cairosvg is unavailable OR when it cannot render this
+    particular SVG (unsupported cover bytes, missing fonts, bad data URI).
+    Callers fall back to serving the SVG so a share card never 500s.
+    """
     try:
         import cairosvg
         return cairosvg.svg2png(bytestring=svg_bytes, output_width=W, output_height=H)
     except ImportError:
+        return None
+    except Exception as e:  # noqa: BLE001 - any cairo/pango failure must not 500
+        print(f"  [card] PNG conversion failed: {type(e).__name__}: {e}")
         return None

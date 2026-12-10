@@ -11,7 +11,7 @@ from sqlalchemy import select, func, delete
 from app.database import get_db
 from app.models import Highlight, Source, User, ApiToken
 from app.auth import generate_api_token, hash_password, verify_password
-from app.routes.share import get_share_token
+from app.routes.share import get_share_token, external_base_url
 from app.csrf import template_context, csrf_guard
 from app.services.settings_service import (
     get as _get,
@@ -419,7 +419,7 @@ async def create_token(
     await db.commit()
 
     # Generate QR data URL for mobile setup
-    base_url = str(request.base_url).rstrip("/")
+    base_url = external_base_url(request)
     qr_data_url = generate_qr_data_url(base_url, plaintext)
 
     return {"name": name, "prefix": token_prefix, "token": plaintext, "qr_data_url": qr_data_url}
@@ -481,7 +481,7 @@ async def create_token_form(
     request.session["new_token"] = plaintext
 
     # Generate QR data URL for mobile setup
-    base_url = str(request.base_url).rstrip("/")
+    base_url = external_base_url(request)
     request.session["new_token_qr"] = generate_qr_data_url(base_url, plaintext)
 
     return RedirectResponse(url="/settings?saved=1", status_code=303)
